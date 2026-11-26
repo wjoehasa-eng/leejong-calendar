@@ -3783,6 +3783,29 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
 
   function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  /* #s=<연결 주소> 링크 — 공용 PC에서 주소창 한 줄로 시트에 다시 연결 */
+  function b64e(s) {
+    try {
+      return btoa(unescape(encodeURIComponent(String(s == null ? '' : s))))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    } catch (e) { return ''; }
+  }
+  function b64d(s) {
+    try {
+      var t = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (t.length % 4) t += '=';
+      return decodeURIComponent(escape(atob(t)));
+    } catch (e) { return ''; }
+  }
+  function readConnHash() {
+    var m = String(location.hash || '').match(/[#&]s=([^&]+)/);
+    if (!m) return '';
+    var raw = '';
+    try { raw = decodeURIComponent(m[1]); } catch (e) { raw = m[1]; }
+    var v = b64d(raw);
+    if (!/^https?:\/\//i.test(v) && /^https?:\/\//i.test(raw)) v = raw;
+    return urlOk(v) ? v : '';
+  }
   function urlOk(u) {
     if (!u || !/^https?:\/\//i.test(String(u))) return false;
     if (/^https:\/\//i.test(String(u))) return true;
@@ -4054,6 +4077,9 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
       '<button type="button" class="btn soft sm" data-x="sheetSave">시트로 저장 (백업)</button>' +
       '<button type="button" class="btn ghost sm" data-x="sheetLoad">시트에서 불러오기</button>' +
       '</div>' +
+      '<div class="x-inline" style="margin-top:8px">' +
+      '<button type="button" class="btn ghost sm" data-x="copyPage" title="지금 연결된 주소가 담긴 링크를 복사합니다">이 페이지 링크 복사</button>' +
+      '</div>' +
       '<label class="checkline" style="margin-top:9px"><input type="checkbox" id="ljcAutoSync"' + (autoEnabled() ? ' checked' : '') + '> <b>실시간 자동 동기화</b></label>' +
       '<p class="hint" style="margin-top:2px">켜 두면 기록을 고칠 때마다 1.5초 뒤 시트로 자동 저장하고, 앱을 열거나 화면으로 돌아올 때 시트의 최신 기록을 확인해 바로 반영합니다. 시트가 비어 있을 때는 이 기기 기록을 지우지 않습니다.</p>' +
       '<p class="x-status" id="ljcSheetStatus">' + esc(lastSyncText()) + '</p>';
@@ -4069,7 +4095,28 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
     else if (act === 'snapDelete') { e.preventDefault(); deleteSnapshot(b.getAttribute('data-id')); }
     else if (act === 'sheetSave') { e.preventDefault(); sheetSave(); }
     else if (act === 'sheetLoad') { e.preventDefault(); sheetLoad(); }
+    else if (act === 'copyPage') { e.preventDefault(); copyPageLink(); }
   });
+
+  /* 설정의 [이 페이지 링크 복사] — 지금 연결된 주소를 #s= 로 담은 주소를 복사한다. */
+  function copyPageLink() {
+    var url = getUrl();
+    if (!urlOk(url)) {
+      setStatus('시트 주소를 먼저 넣고 [시트로 저장]을 한 번 눌러 주세요.', 'err');
+      return;
+    }
+    var link = location.origin + location.pathname + '#s=' + b64e(url);
+    function done() {
+      setStatus('이 페이지 링크를 복사했습니다. 즐겨찾기에 넣어 두면 공용 PC에서도 한 번에 연결됩니다.', 'ok');
+      toast('링크를 복사했어요');
+    }
+    function fallback() {
+      try { window.prompt('아래 링크를 복사하세요', link); } catch (e) {}
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, fallback);
+    } else fallback();
+  }
 
   document.addEventListener('change', function (e) {
     var t = e.target;
@@ -4140,6 +4187,19 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
       }
     });
   }, 1200);
+
+  /* ------------------------------------------------ #s= 자동 연결
+     my-portal 등에서 #s=<base64 주소> 링크로 열면 주소를 저장하고 바로 시트와 맞춘다.
+     주소창의 해시는 저장 후 지워, 공용 PC 화면에 연결 주소가 남지 않게 한다. */
+  var HASH_URL = readConnHash();
+  if (HASH_URL) {
+    lsSet(URL_KEY, HASH_URL);
+    lsSet(AUTO_KEY, '1');
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    setTimeout(function () {
+      pullIfNewer({ ignoreGap: true, allowModal: true });
+    }, 0);
+  }
 
   window.__ljcX = {
     settingsHtml: settingsHtml,
