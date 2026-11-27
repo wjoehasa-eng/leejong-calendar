@@ -13,6 +13,60 @@
 <meta name="theme-color" content="#16a34a">
 <meta name="description" content="교실 기록을 달력·목록으로 관리하는 설치형 웹앱. 기록은 서버가 아니라 이 기기 브라우저에만 저장됩니다.">
 <title>이종대왕 달력</title>
+<script>
+/* ── 첫 로딩 안내: 시트에서 불러오는 동안 경과 초를 보여 준다. 이 기기에 내 데이터가 있으면 띄우지 않는다. */
+window.__LG_CFG = { keys: ["ljc_state_v1"], msg: '시트에서 불러오는 중…', accent: '#3182F6', bg: '#F7F8FA' };
+(function(){
+  var cfg = window.__LG_CFG;
+  function lsGet(k){ try { return localStorage.getItem(k); } catch(e){ return null; } }
+  function sheetConnected(){
+    try {
+      if (/[?&]demo=1/.test(location.search)) return false;
+      if (/[?&#]s=/.test(location.hash + location.search)) return true;
+      for (var i = 0; i < localStorage.length; i++){ var v = lsGet(localStorage.key(i)) || ''; if (v.indexOf('script.google.com/macros/s/') >= 0) return true; }
+    } catch(e){}
+    return false;
+  }
+  function hasLocalData(){
+    if (!cfg.keys || !cfg.keys.length) return false;
+    for (var i = 0; i < cfg.keys.length; i++){ var v = lsGet(cfg.keys[i]); if (v && v !== 'null' && v !== 'undefined' && v.length > 2) return true; }
+    return false;
+  }
+  var el = null, t0 = 0, iv = null, msg = cfg.msg || '시트에서 불러오는 중…', failsafe = null;
+  function label(){ var s = Math.max(0, Math.round((Date.now() - t0) / 1000)); return msg + ' (' + s + '초)'; }
+  function show(m){
+    if (m) msg = m;
+    if (el){ var n = document.getElementById('lgTxt'); if (n) n.textContent = label(); return; }
+    t0 = Date.now();
+    el = document.createElement('div'); el.id = 'loadGate'; el.setAttribute('role','status'); el.setAttribute('aria-live','polite');
+    el.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:' + (cfg.bg || '#F2F4F6') + ';color:' + (cfg.color || '#191F28') + ';font:600 15px/1.5 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;';
+    var st = document.createElement('style');
+    st.textContent = '@keyframes lgspin{to{transform:rotate(360deg)}}@media (prefers-color-scheme:dark){#loadGate{background:#17171C!important;color:#F2F4F6!important}}';
+    (document.head || document.documentElement).appendChild(st);
+    var sp = document.createElement('div');
+    sp.style.cssText = 'width:28px;height:28px;border-radius:50%;border:3px solid rgba(120,130,150,.25);border-top-color:' + (cfg.accent || '#3182F6') + ';animation:lgspin .8s linear infinite';
+    var tx = document.createElement('div'); tx.id = 'lgTxt'; tx.textContent = label();
+    el.appendChild(sp); el.appendChild(tx);
+    (document.body || document.documentElement).appendChild(el);
+    if (iv) clearInterval(iv);
+    iv = setInterval(function(){ var n = document.getElementById('lgTxt'); if (n) n.textContent = label(); }, 1000);
+    if (failsafe) clearTimeout(failsafe);
+    failsafe = setTimeout(done, 20000);
+  }
+  function done(){
+    window.__LG_DONE = true;
+    if (failsafe){ clearTimeout(failsafe); failsafe = null; }
+    if (iv){ clearInterval(iv); iv = null; }
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    el = null;
+  }
+  window.LoadGate = { show: show, done: done, active: function(){ return !!el; }, label: label };
+  if (cfg.auto !== false && sheetConnected() && !hasLocalData()){
+    if (document.body) show();
+    else document.addEventListener('DOMContentLoaded', function(){ if (!el && !window.__LG_DONE) show(); });
+  }
+})();
+</script>
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316a34a'/%3E%3Ctext x='32' y='45' font-size='36' text-anchor='middle' fill='white' font-family='sans-serif'%3E%EC%9D%B4%3C/text%3E%3C/svg%3E">
@@ -3779,6 +3833,7 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
   var SKEW = 1500;              // 시계 오차 여유: 이보다 새로워야 '다른 기기 기록'으로 본다
   var pushTimer = null, chipTimer = null;
   var pushing = false, pulling = false, pendingPush = false, retries = 0;
+  var pulledOnce = false;   /* 시트에서 한 번이라도 읽었는가 — 읽기 전 자동 저장을 막는다 */
   var lastPullAt = 0, applying = false;
 
   function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
@@ -3854,6 +3909,17 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
     }
     var ev = (L.state && L.state.events) || [];
     if (!ev.length) return;             // 기기에 기록이 없으면 빈 시트로 덮어쓰지 않는다
+    /* 데이터 증발 방지: 시트에서 한 번도 읽지 못한 상태(새 기기·첫 연결)에서는 올리지 않고 먼저 불러옵니다. */
+    if (!pulledOnce) {
+      pullIfNewer({ ignoreGap: true }).then(function (applied) {
+        if (!applied && pulledOnce) {
+          pendingPush = true;
+          clearTimeout(pushTimer);
+          pushTimer = setTimeout(pushAuto, 600);
+        }
+      });
+      return;
+    }
     var url = getUrl();
     pushing = true;
     pendingPush = false;
@@ -3903,6 +3969,8 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
     pulling = true;
     return callSheet(getUrl(), { action: 'load' }).then(function (d) {
       pulling = false;
+      pulledOnce = true;
+      if (window.LoadGate) setTimeout(function () { LoadGate.done(); }, 60);
       var arr = (d && d.events instanceof Array) ? d.events : null;
       if (!arr) return false;
       var clean = arr.filter(function (e) { return e && validYmd(e.date); });
@@ -3936,6 +4004,7 @@ try { if (!localStorage.getItem('ljc_state_v1')) localStorage.setItem('ljc_onboa
       return true;
     }).catch(function (err) {
       pulling = false;
+      if (window.LoadGate) setTimeout(function () { LoadGate.done(); }, 60);
       var m = (err && err.message) ? err.message : '';
       if (m) setStatus('시트 확인 실패: ' + m + ' — 기기 기록은 그대로입니다.', 'err');
       return false;
